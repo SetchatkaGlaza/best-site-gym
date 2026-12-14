@@ -1,421 +1,371 @@
-/**
- * BEST Fitness Club: поведение страницы.
- *
- * Скрипт не зависит от внешних библиотек. Все данные (цены, график) читаются
- * из разметки index.html или задаются в блоке «Настройки» ниже, поэтому для
- * обычных правок достаточно редактировать index.html.
- *
- * Содержание:
- *   1. Настройки
- *   2. Вспомогательные функции
- *   3. Анимации при прокрутке (появление, счётчики, шкалы)
- *   4. Фильтр тарифов
- *   5. Подбор абонемента
- *   6. Частые вопросы
- *   7. Просмотр фотографий
- *   8. Ленты отзывов
- *   9. Статус «Открыто / Закрыто»
- */
-(() => {
+/* BEST, фитнес-клуб — поведение сайта (версия 2.0). Без зависимостей. */
+(function () {
   'use strict';
 
-  /* ---------------------------------------------------------------------
-   * 1. Настройки
-   * ------------------------------------------------------------------- */
-
-  /** Часовой пояс клуба (Вологда, МСК). */
-  const CLUB_TIME_ZONE = 'Europe/Moscow';
-
-  /**
-   * График работы. Ключ: день недели (0 = воскресенье, 1 = понедельник ...).
-   * Значение: [час открытия, минута, час закрытия, минута].
-   * При изменении графика поправьте также таблицу в index.html
-   * и блок структурированных данных (JSON-LD) в <head>.
-   */
-  const SCHEDULE = {
-    1: [8, 0, 22, 0],
-    2: [8, 0, 22, 0],
-    3: [8, 0, 22, 0],
-    4: [8, 0, 22, 0],
-    5: [8, 0, 22, 0],
-    6: [9, 0, 18, 0],
+  /* ===================== Настройки ===================== */
+  // График работы: день недели (0 — воскресенье) → [час, минута открытия, час, минута закрытия]
+  var SCHEDULE = {
     0: [11, 0, 20, 0],
+    1: [8, 0, 22, 0], 2: [8, 0, 22, 0], 3: [8, 0, 22, 0], 4: [8, 0, 22, 0], 5: [8, 0, 22, 0],
+    6: [9, 0, 18, 0]
+  };
+  // Цены для калькулятора (₽)
+  var PRICE = {
+    single: 400, unlimited: 2400, eight: 2200, day: 1700, sunday: 1500,
+    student: 1900, school: 1600, mom: 1600, senior: 1445, year: 18900, half: 11340,
+    pt8: 5200, pt4: 2600, pt12: 7800
   };
 
-  /**
-   * Правила подбора абонемента. Поле id совпадает с атрибутом data-plan
-   * у карточки тарифа в index.html: цена и название берутся оттуда.
-   *   daytimeOnly: тариф действует только днём в будни
-   *   maxVisits:   тариф рассчитан на ограниченное число посещений
-   *   audience:    категория посетителя, для которой доступен тариф
-   */
-  const PLAN_RULES = [
-    { id: 'unlimited' },
-    { id: 'daytime', daytimeOnly: true },
-    { id: 'eight-visits', maxVisits: 8 },
-    { id: 'sunday', maxVisits: 8, note: 'Условие: 4 из 8 посещений приходятся на воскресенье.' },
-    { id: 'student', audience: 'student', note: 'Для студентов дневного отделения.' },
-    { id: 'school', audience: 'school' },
-    { id: 'mom', audience: 'mom', daytimeOnly: true, note: 'Тренер оплачивается отдельно.' },
-    { id: 'senior', audience: 'senior', daytimeOnly: true, note: 'Условия льготы уточняйте на рецепции.' },
-  ];
+  var $ = function (s, c) { return (c || document).querySelector(s); };
+  var $$ = function (s, c) { return Array.prototype.slice.call((c || document).querySelectorAll(s)); };
+  var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var fmt = function (n) { return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, '\u00a0'); };
+  var plural = function (n, a, b, c) { n = Math.abs(n) % 100; var n1 = n % 10; if (n > 10 && n < 20) return c; if (n1 > 1 && n1 < 5) return b; if (n1 === 1) return a; return c; };
 
-  /** Среднее число недель в месяце. */
-  const WEEKS_PER_MONTH = 4.3;
-
-  /** Задержка перед сбросом stagger-эффекта, чтобы наведение не тормозило. */
-  const REVEAL_CLEANUP_MS = 1200;
-
-
-  /* ---------------------------------------------------------------------
-   * 2. Вспомогательные функции
-   * ------------------------------------------------------------------- */
-
-  const $ = (selector, root = document) => root.querySelector(selector);
-  const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
-
-  const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-  /** Форматирует число с пробелами между разрядами: 18900 -> «18 900». */
-  const formatNumber = (value) => Math.round(value).toLocaleString('ru-RU');
-
-  /** Склонение слова по числу: plural(5, 'раз', 'раза', 'раз'). */
-  const plural = (n, one, few, many) => {
-    const mod10 = n % 10;
-    const mod100 = n % 100;
-    if (mod10 === 1 && mod100 !== 11) return one;
-    if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return few;
-    return many;
-  };
-
-  /** Вызывает callback один раз, когда элемент впервые появляется на экране. */
-  function onceVisible(elements, callback, threshold = 0.15) {
-    if (!('IntersectionObserver' in window)) {
-      elements.forEach(callback);
-      return;
+  /* ===================== Статус «Открыто» по Москве ===================== */
+  function moscowNow() {
+    var d = new Date();
+    var utc = d.getTime() + d.getTimezoneOffset() * 60000;
+    return new Date(utc + 3 * 3600000);
+  }
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function updateStatus() {
+    var now = moscowNow(), day = now.getDay(), mins = now.getHours() * 60 + now.getMinutes();
+    var s = SCHEDULE[day], open = s[0] * 60 + s[1], close = s[2] * 60 + s[3];
+    var isOpen = mins >= open && mins < close, text;
+    if (isOpen) {
+      text = (close - mins <= 60 ? 'Закроется в ' : 'Открыто до ') + pad(s[2]) + ':' + pad(s[3]);
+    } else if (mins < open) {
+      text = 'Откроется в ' + pad(s[0]) + ':' + pad(s[1]);
+    } else {
+      var n = SCHEDULE[(day + 1) % 7];
+      text = 'Закрыто · откроется завтра в ' + pad(n[0]) + ':' + pad(n[1]);
     }
-    const observer = new IntersectionObserver((entries) => {
-      entries.forEach((entry) => {
-        if (!entry.isIntersecting) return;
-        callback(entry.target);
-        observer.unobserve(entry.target);
+    $$('[data-status]').forEach(function (el) {
+      el.classList.toggle('is-open', isOpen);
+      el.classList.toggle('is-closed', !isOpen);
+      $('.status__text', el).textContent = text;
+    });
+    $$('#hoursList li').forEach(function (li) { li.classList.toggle('is-today', +li.dataset.day === day); });
+  }
+  updateStatus();
+  setInterval(updateStatus, 60000);
+
+  /* ===================== Шапка, меню, нижняя панель ===================== */
+  var header = $('#header'), dock = $('.dock');
+  function onScroll() {
+    var y = window.scrollY;
+    header.classList.toggle('is-scrolled', y > 30);
+    if (dock) dock.classList.toggle('is-visible', y > window.innerHeight * 0.7);
+  }
+  window.addEventListener('scroll', onScroll, { passive: true });
+  onScroll();
+
+  var burger = $('.burger'), menu = $('#mobile-menu');
+  function setMenu(open) {
+    burger.setAttribute('aria-expanded', open);
+    burger.setAttribute('aria-label', open ? 'Закрыть меню' : 'Открыть меню');
+    menu.hidden = !open;
+    document.body.classList.toggle('menu-open', open);
+  }
+  burger.addEventListener('click', function () { setMenu(burger.getAttribute('aria-expanded') !== 'true'); });
+  $$('a', menu).forEach(function (a) { a.addEventListener('click', function () { setMenu(false); }); });
+
+  // Подсветка активного пункта меню
+  var navLinks = $$('.nav a');
+  if ('IntersectionObserver' in window) {
+    var secObs = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) {
+        if (e.isIntersecting) {
+          navLinks.forEach(function (a) { a.classList.toggle('is-active', a.getAttribute('href') === '#' + e.target.id); });
+        }
       });
-    }, { threshold });
-    elements.forEach((element) => observer.observe(element));
+    }, { rootMargin: '-45% 0px -50% 0px' });
+    navLinks.forEach(function (a) { var s = $(a.getAttribute('href')); if (s) secObs.observe(s); });
   }
 
-
-  /* ---------------------------------------------------------------------
-   * 3. Анимации при прокрутке
-   * ------------------------------------------------------------------- */
-
-  /** Плавное появление блоков с атрибутом data-reveal. */
-  function initReveal() {
-    const targets = $$('[data-reveal]');
-
-    // Небольшая задержка между соседними карточками создаёт «волну».
-    targets.forEach((element) => {
-      const index = Array.prototype.indexOf.call(element.parentElement.children, element);
-      element.style.transitionDelay = `${(index % 4) * 90}ms`;
-    });
-
-    onceVisible(targets, (element) => {
-      element.classList.add('is-visible');
-      // После появления задержка не нужна, иначе реакция на наведение запаздывает.
-      setTimeout(() => { element.style.transitionDelay = ''; }, REVEAL_CLEANUP_MS);
-    });
+  /* ===================== Появление и счётчики ===================== */
+  function countUp(el) {
+    var target = +el.dataset.count, start = null, dur = 1400;
+    if (reduce || !target) return;
+    function step(t) {
+      if (!start) start = t;
+      var p = Math.min((t - start) / dur, 1), v = target * (1 - Math.pow(1 - p, 4));
+      el.textContent = fmt(v);
+      if (p < 1) requestAnimationFrame(step); else el.textContent = fmt(target);
+    }
+    requestAnimationFrame(step);
   }
-
-  /** Счётчики: число плавно «набегает» от нуля до значения data-count. */
-  function initCounters() {
-    const counters = $$('[data-count]');
-    if (prefersReducedMotion) return;
-
-    onceVisible(counters, (element) => {
-      const target = Number(element.dataset.count);
-      const decimals = Number(element.dataset.decimals || 0);
-      const duration = 1400;
-      const start = performance.now();
-
-      const step = (now) => {
-        const progress = Math.min((now - start) / duration, 1);
-        const eased = 1 - Math.pow(1 - progress, 3);
-        element.textContent = (target * eased).toFixed(decimals);
-        if (progress < 1) requestAnimationFrame(step);
-      };
-      requestAnimationFrame(step);
-    });
-  }
-
-  /** Шкалы рейтинга заполняются при появлении на экране. */
-  function initBars() {
-    onceVisible($$('.bar__fill'), (element) => element.classList.add('is-visible'));
-  }
-
-
-  /* ---------------------------------------------------------------------
-   * 4. Фильтр тарифов
-   * ------------------------------------------------------------------- */
-
-  function initTariffFilter() {
-    const tabs = $('[data-tariff-tabs]');
-    const cards = $$('.tariff');
-    if (!tabs || !cards.length) return;
-
-    const applyFilter = (filter) => {
-      cards.forEach((card) => {
-        let visible;
-        if (filter === 'all') visible = true;
-        else if (filter === 'popular') visible = card.hasAttribute('data-popular');
-        else visible = card.dataset.category === filter;
-        card.hidden = !visible;
+  if ('IntersectionObserver' in window) {
+    var revObs = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) {
+        if (!e.isIntersecting) return;
+        e.target.classList.add('is-in');
+        revObs.unobserve(e.target);
       });
-    };
-
-    tabs.addEventListener('click', (event) => {
-      const button = event.target.closest('button[data-filter]');
-      if (!button) return;
-      $$('button', tabs).forEach((item) => {
-        const active = item === button;
-        item.classList.toggle('is-active', active);
-        item.setAttribute('aria-pressed', String(active));
-      });
-      applyFilter(button.dataset.filter);
+    }, { threshold: 0.12, rootMargin: '0px 0px -40px 0px' });
+    // Небольшая задержка для элементов одного ряда
+    $$('[data-reveal]').forEach(function (el) {
+      var sib = el.parentElement ? $$(':scope > [data-reveal]', el.parentElement) : [];
+      var i = sib.indexOf(el);
+      if (i > 0) el.style.setProperty('--d', Math.min(i * 0.08, 0.4) + 's');
+      revObs.observe(el);
     });
-
-    applyFilter($('button.is-active', tabs).dataset.filter);
+    var cntObs = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) { if (e.isIntersecting) { countUp(e.target); cntObs.unobserve(e.target); } });
+    }, { threshold: 0.6 });
+    $$('[data-count]').forEach(function (el) { cntObs.observe(el); });
+  } else {
+    $$('[data-reveal]').forEach(function (el) { el.classList.add('is-in'); });
   }
 
+  /* ===================== Параллакс главного экрана ===================== */
+  var heroImg = $('[data-parallax]');
+  if (heroImg && !reduce) {
+    var ticking = false;
+    window.addEventListener('scroll', function () {
+      if (ticking) return;
+      ticking = true;
+      requestAnimationFrame(function () {
+        var y = window.scrollY;
+        if (y < window.innerHeight * 1.2) heroImg.style.transform = 'translate3d(0,' + (y * 0.25) + 'px,0) scale(1.02)';
+        ticking = false;
+      });
+    }, { passive: true });
+  }
 
-  /* ---------------------------------------------------------------------
-   * 5. Подбор абонемента
-   * ------------------------------------------------------------------- */
+  /* ===================== Подсветка карточек за курсором ===================== */
+  $$('.spot').forEach(function (el) {
+    el.addEventListener('pointermove', function (e) {
+      var r = el.getBoundingClientRect();
+      el.style.setProperty('--mx', (e.clientX - r.left) + 'px');
+      el.style.setProperty('--my', (e.clientY - r.top) + 'px');
+    });
+  });
 
-  function initPlanPicker() {
-    const root = $('#picker');
-    const result = $('#picker-result');
-    const slider = $('#visits-per-week');
-    const sliderOutput = $('#visits-per-week-output');
-    if (!root || !result || !slider) return;
+  /* ===================== «Магнитная» кнопка ===================== */
+  if (!reduce && window.matchMedia('(hover:hover)').matches) {
+    $$('.magnetic').forEach(function (b) {
+      b.addEventListener('pointermove', function (e) {
+        var r = b.getBoundingClientRect();
+        var x = (e.clientX - r.left - r.width / 2) * 0.18, y = (e.clientY - r.top - r.height / 2) * 0.3;
+        b.style.transform = 'translate(' + x + 'px,' + y + 'px)';
+      });
+      b.addEventListener('pointerleave', function () { b.style.transform = ''; });
+    });
+  }
 
-    const singleVisitPrice = Number(root.dataset.singleVisit);
-    const state = { time: 'any', audience: 'adult' };
+  /* ===================== Цитаты на главном экране ===================== */
+  var quotes = [
+    ['«Это место спорта, а не СПА. Всё чисто, оборудование в рабочем состоянии»', 'Наталья Г.'],
+    ['«Больше 4-х лет я с вами, люблю всем сердцем это место»', 'Лидия Ж.'],
+    ['«Супер персонал и тренеры, нет очередей на тренажёры»', 'Константин Папылев'],
+    ['«Душевный зал! Где искренне заботятся, а не делают вид!»', 'Полина Арефьева'],
+    ['«Брал персональные тренировки, нагрузку подбирают грамотно»', 'Сергей Колпаков']
+  ];
+  var rot = $('[data-rotator]');
+  if (rot && !reduce) {
+    var qi = 0;
+    setInterval(function () {
+      rot.classList.add('is-fading');
+      setTimeout(function () {
+        qi = (qi + 1) % quotes.length;
+        $('p', rot).textContent = quotes[qi][0];
+        $('cite', rot).textContent = quotes[qi][1];
+        rot.classList.remove('is-fading');
+      }, 500);
+    }, 5500);
+  }
 
-    /** Читает цену и название тарифа из карточки в разметке. */
-    const readPlan = (id) => {
-      const card = $(`.tariff[data-plan="${id}"]`);
-      if (!card) return null;
-      return {
-        id,
-        name: $('.tariff__title', card).textContent.trim(),
-        price: Number(card.dataset.price),
-      };
-    };
+  /* ===================== Калькулятор абонемента ===================== */
+  var calc = $('#calc');
+  if (calc) {
+    var freq = $('#freq'), freqOut = $('#freqOut'), coach = $('#coach'), resultBox = $('#result');
+    var rName = $('#rName'), rPrice = $('#rPrice'), rList = $('#rList'), rExtra = $('#rExtra');
+    var shown = 2400, anim;
 
-    const render = () => {
-      const perWeek = Number(slider.value);
-      const visits = Math.round(perWeek * WEEKS_PER_MONTH);
-      sliderOutput.textContent = `${perWeek} ${plural(perWeek, 'раз', 'раза', 'раз')}`;
-
-      // Отбираем тарифы, подходящие под условия посетителя.
-      const candidates = PLAN_RULES
-        .filter((rule) => !rule.daytimeOnly || state.time === 'day')
-        .filter((rule) => !rule.maxVisits || visits <= rule.maxVisits)
-        .filter((rule) => !rule.audience || rule.audience === state.audience)
-        .map((rule) => ({ ...readPlan(rule.id), note: rule.note }))
-        .filter((plan) => plan.price);
-
-      let best = candidates.reduce((a, b) => (b.price < a.price ? b : a));
-      const payAsYouGo = visits * singleVisitPrice;
-
-      // Если занятий мало, разовые посещения дешевле любого абонемента.
-      if (payAsYouGo < best.price) {
-        best = {
-          name: 'Разовые посещения',
-          price: payAsYouGo,
-          note: `Одно посещение стоит ${singleVisitPrice} ₽.`,
-        };
+    function animatePrice(to) {
+      cancelAnimationFrame(anim);
+      if (reduce) { rPrice.textContent = fmt(to); shown = to; return; }
+      var from = shown, t0 = null;
+      function f(t) {
+        if (!t0) t0 = t;
+        var p = Math.min((t - t0) / 600, 1), e = 1 - Math.pow(1 - p, 3);
+        rPrice.textContent = fmt(from + (to - from) * e);
+        if (p < 1) anim = requestAnimationFrame(f); else shown = to;
       }
+      anim = requestAnimationFrame(f);
+      resultBox.classList.remove('bump'); void resultBox.offsetWidth; resultBox.classList.add('bump');
+    }
 
-      const savings = Math.max(0, payAsYouGo - best.price);
-      const year = readPlan('year');
+    function val(name) { var el = calc.querySelector('input[name="' + name + '"]:checked'); return el ? el.value : null; }
 
-      result.innerHTML = `
-        <span class="result__eyebrow">Тебе подойдёт</span>
-        <div class="result__name">${best.name}</div>
-        <div class="result__price">${formatNumber(best.price)} ₽<small> / месяц</small></div>
-        <ul class="result__list">
-          <li>Около ${visits} ${plural(visits, 'посещения', 'посещений', 'посещений')} в месяц, примерно ${formatNumber(best.price / visits)} ₽ за тренировку</li>
-          ${savings > 0 ? `<li>Экономия ${formatNumber(savings)} ₽ в месяц по сравнению с разовыми посещениями</li>` : ''}
-          ${perWeek >= 3 && year ? `<li>Годовой абонемент: ${formatNumber(year.price)} ₽, то есть около ${formatNumber(year.price / 12)} ₽ в месяц</li>` : ''}
-        </ul>
-        <a class="btn" href="#prices"><span class="btn__label">Все тарифы</span></a>
-        <p class="result__note">${best.note ? `${best.note} ` : ''}Расчёт ориентировочный. Актуальные условия уточняйте на рецепции.</p>`;
+    function compute() {
+      var who = val('who'), when = val('when'), perWeek = +freq.value, wantCoach = coach.checked;
+      var visits = Math.round(perWeek * 4.3);
+      freqOut.textContent = perWeek === 7 ? 'каждый день' : perWeek + ' ' + plural(perWeek, 'раз', 'раза', 'раз');
+      freq.style.setProperty('--p', ((perWeek - 1) / 6 * 100) + '%');
 
-      result.classList.remove('is-updated');
-      void result.offsetWidth; // перезапуск анимации
-      result.classList.add('is-updated');
-    };
+      // Время выбирается только для взрослых
+      var whenInputs = $$('#whenGroup input');
+      whenInputs.forEach(function (i) { i.disabled = who !== 'adult'; });
 
-    // Группы переключателей: «Когда удобно» и «Кто ты».
-    $$('[data-picker-group]', root).forEach((group) => {
-      group.addEventListener('click', (event) => {
-        const button = event.target.closest('button[data-value]');
-        if (!button) return;
-        $$('button', group).forEach((item) => {
-          const active = item === button;
-          item.classList.toggle('is-active', active);
-          item.setAttribute('aria-pressed', String(active));
-        });
-        state[group.dataset.pickerGroup] = button.dataset.value;
-        render();
+      var plan, price, unit = '₽ / 30 дней', notes = [], tips = [];
+      if (who === 'student') { plan = 'Студенческий'; price = PRICE.student; notes.push('Безлимит для студентов дневного отделения'); }
+      else if (who === 'school') { plan = 'Школьный'; price = PRICE.school; notes.push('Дети до 16 лет занимаются в зале только с тренером'); }
+      else if (who === 'mom') { plan = 'Фитнес-мама'; price = PRICE.mom; notes.push('Будни с 8:00 до 16:30, выходные в любое время'); }
+      else if (who === 'senior') { plan = 'Льготный'; price = PRICE.senior; notes.push('Для пенсионеров и людей с инвалидностью'); }
+      else if (when === 'day') { plan = 'Дневной безлимит'; price = PRICE.day; notes.push('Будни с 12 до 16, выходные в любое время'); }
+      else if (when === 'sun' && perWeek <= 2) { plan = 'Воскресенье+'; price = PRICE.sunday; notes.push('8 посещений: 4 в воскресенье и 4 в любые дни'); }
+      else if (perWeek <= 2) { plan = '8 тренировок'; price = PRICE.eight; notes.push('8 посещений в любое время за 30 дней'); }
+      else { plan = 'Безлимит'; price = PRICE.unlimited; notes.push('Любое время, любое число тренировок'); }
+
+      var paidVisits = plan === '8 тренировок' || plan === 'Воскресенье+' ? Math.min(visits, 8) : visits;
+      var perVisit = price / paidVisits;
+      notes.unshift('Около ' + visits + ' ' + plural(visits, 'тренировки', 'тренировок', 'тренировок') + ' в месяц, примерно ' + fmt(perVisit) + ' ₽ за тренировку');
+      var single = paidVisits * PRICE.single;
+      if (single > price) notes.push('Экономия ' + fmt(single - price) + ' ₽ в месяц по сравнению с разовыми посещениями');
+
+      if (who === 'adult' && price >= PRICE.day) {
+        var yearSave = price * 12 - PRICE.year;
+        if (yearSave > 0) tips.push('Если планируете заниматься весь год, <b>Годовой за 18\u00a0900\u00a0₽</b> выйдет около 1\u00a0575\u00a0₽ в месяц, а экономия составит ' + fmt(yearSave) + '\u00a0₽.');
+      }
+      if (wantCoach) tips.push('С тренером: <b>8 персональных за 5\u00a0200\u00a0₽</b>, это 650\u00a0₽ за занятие. Тренер составит программу и поставит технику.');
+      if (who === 'adult') tips.push('Приходите с другом или всей семьёй: есть скидки «За\u00a0друга» и «Семейная».');
+
+      rName.textContent = plan;
+      $('.result__price span').textContent = unit;
+      animatePrice(price);
+      rList.innerHTML = notes.map(function (n) { return '<li>' + n + '</li>'; }).join('');
+      rExtra.innerHTML = tips.map(function (t) { return '<div class="result__tip">' + t + '</div>'; }).join('');
+    }
+    calc.addEventListener('input', compute);
+    calc.addEventListener('change', compute);
+    compute();
+  }
+
+  /* ===================== Фильтры: тарифы и тренеры ===================== */
+  function setupFilter(tabsSel, attr, itemsSel, itemAttr) {
+    var tabs = $$(tabsSel);
+    var items = $$(itemsSel);
+    function apply(f) {
+      items.forEach(function (it) {
+        var cats = (it.getAttribute(itemAttr) || '').split(' ');
+        var show = f === 'all' || cats.indexOf(f) !== -1;
+        var wasHidden = it.classList.contains('is-hidden');
+        it.classList.toggle('is-hidden', !show);
+        if (show && wasHidden) { it.classList.remove('is-entering'); void it.offsetWidth; it.classList.add('is-entering'); }
+      });
+    }
+    tabs.forEach(function (t) {
+      t.addEventListener('click', function () {
+        tabs.forEach(function (x) { x.setAttribute('aria-selected', x === t); });
+        apply(t.getAttribute(attr));
       });
     });
-
-    slider.addEventListener('input', render);
-    render();
+    var first = tabs.filter(function (t) { return t.getAttribute('aria-selected') === 'true'; })[0];
+    if (first) apply(first.getAttribute(attr));
   }
+  setupFilter('[data-filter]', 'data-filter', '#tariffs .card', 'data-cat');
+  setupFilter('[data-team]:not(.coach)', 'data-team', '#coaches .coach', 'data-team');
 
-
-  /* ---------------------------------------------------------------------
-   * 6. Частые вопросы
-   * ------------------------------------------------------------------- */
-
-  function initFaq() {
-    $$('.faq__question').forEach((button) => {
-      button.addEventListener('click', () => {
-        const isOpen = button.closest('.faq__item').classList.toggle('is-open');
-        button.setAttribute('aria-expanded', String(isOpen));
-      });
+  /* ===================== Галерея ===================== */
+  var lb = $('#lightbox'), photos = $$('#masonry .ph'), idx = 0;
+  if (lb && photos.length) {
+    var lbImg = $('img', lb), lbCount = $('.lightbox__count', lb), lastFocus;
+    function show(i) {
+      idx = (i + photos.length) % photos.length;
+      var p = photos[idx];
+      lbImg.src = p.dataset.full;
+      lbImg.alt = $('img', p).alt;
+      lbImg.style.animation = 'none'; void lbImg.offsetWidth; lbImg.style.animation = '';
+      lbCount.textContent = (idx + 1) + ' / ' + photos.length;
+    }
+    function open(i) { lastFocus = document.activeElement; show(i); lb.hidden = false; document.body.style.overflow = 'hidden'; $('.lightbox__close', lb).focus(); }
+    function close() { lb.hidden = true; document.body.style.overflow = ''; if (lastFocus) lastFocus.focus(); }
+    photos.forEach(function (p, i) { p.addEventListener('click', function () { open(i); }); });
+    $('.lightbox__close', lb).addEventListener('click', close);
+    $('.lightbox__prev', lb).addEventListener('click', function () { show(idx - 1); });
+    $('.lightbox__next', lb).addEventListener('click', function () { show(idx + 1); });
+    lb.addEventListener('click', function (e) { if (e.target === lb) close(); });
+    document.addEventListener('keydown', function (e) {
+      if (lb.hidden) return;
+      if (e.key === 'Escape') close();
+      if (e.key === 'ArrowLeft') show(idx - 1);
+      if (e.key === 'ArrowRight') show(idx + 1);
+    });
+    var sx = null;
+    lb.addEventListener('touchstart', function (e) { sx = e.touches[0].clientX; }, { passive: true });
+    lb.addEventListener('touchend', function (e) {
+      if (sx === null) return;
+      var dx = e.changedTouches[0].clientX - sx;
+      if (Math.abs(dx) > 50) show(idx + (dx < 0 ? 1 : -1));
+      sx = null;
     });
   }
 
+  /* ===================== Отзывы: бесконечная лента ===================== */
+  $$('.rv-track').forEach(function (track) {
+    track.innerHTML += track.innerHTML;
+    $$('.rv', track).slice(track.children.length / 2).forEach(function (el) { el.setAttribute('aria-hidden', 'true'); });
+  });
 
-  /* ---------------------------------------------------------------------
-   * 7. Просмотр фотографий
-   * ------------------------------------------------------------------- */
-
-  function initLightbox() {
-    const lightbox = $('#lightbox');
-    if (!lightbox) return;
-    const image = $('img', lightbox);
-    let lastFocused = null;
-
-    const open = (source) => {
-      lastFocused = document.activeElement;
-      image.src = source.src;
-      image.alt = source.alt;
-      lightbox.hidden = false;
-    };
-
-    const close = () => {
-      lightbox.hidden = true;
-      image.removeAttribute('src');
-      if (lastFocused) lastFocused.focus();
-    };
-
-    $$('.gallery__item').forEach((item) => {
-      item.addEventListener('click', () => open($('img', item)));
+  /* ===================== Заявка ===================== */
+  var form = $('#leadForm'), modal = $('#doneModal');
+  if (form) {
+    var phone = form.elements.phone;
+    phone.addEventListener('input', function () {
+      var d = phone.value.replace(/\D/g, '');
+      if (d[0] === '8') d = '7' + d.slice(1);
+      if (d && d[0] !== '7') d = '7' + d;
+      d = d.slice(0, 11);
+      var o = '';
+      if (d.length) o = '+7';
+      if (d.length > 1) o += ' (' + d.slice(1, 4);
+      if (d.length >= 4) o += ')';
+      if (d.length > 4) o += ' ' + d.slice(4, 7);
+      if (d.length > 7) o += '-' + d.slice(7, 9);
+      if (d.length > 9) o += '-' + d.slice(9, 11);
+      phone.value = o;
+      phone.classList.remove('is-invalid');
     });
-    lightbox.addEventListener('click', close);
-    document.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape' && !lightbox.hidden) close();
-    });
-  }
+    form.elements.name.addEventListener('input', function () { this.classList.remove('is-invalid'); });
 
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var name = form.elements.name.value.trim(), digits = phone.value.replace(/\D/g, '');
+      var ok = true;
+      if (name.length < 2) { form.elements.name.classList.add('is-invalid'); ok = false; }
+      if (digits.length !== 11) { phone.classList.add('is-invalid'); ok = false; }
+      if (!form.elements.agree.checked) ok = false;
+      if (!ok) { (name.length < 2 ? form.elements.name : phone).focus(); return; }
 
-  /* ---------------------------------------------------------------------
-   * 8. Ленты отзывов
-   * ------------------------------------------------------------------- */
-
-  /** Дублирует карточки, чтобы лента крутилась бесшовно. */
-  function initReviewMarquee() {
-    if (prefersReducedMotion) return;
-    $$('.reviews').forEach((row) => {
-      const track = $('.reviews__track', row);
-      Array.from(track.children).forEach((card) => {
-        const copy = card.cloneNode(true);
-        copy.setAttribute('aria-hidden', 'true');
-        track.appendChild(copy);
-      });
-      row.classList.add('is-animated');
-    });
-  }
-
-
-  /* ---------------------------------------------------------------------
-   * 9. Статус «Открыто / Закрыто»
-   * ------------------------------------------------------------------- */
-
-  /** Возвращает день недели и минуты с начала суток по времени клуба. */
-  function getClubTime() {
-    const parts = new Intl.DateTimeFormat('en-GB', {
-      timeZone: CLUB_TIME_ZONE,
-      weekday: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-      hourCycle: 'h23',
-    }).formatToParts(new Date());
-
-    const get = (type) => parts.find((part) => part.type === type).value;
-    const days = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
-    return {
-      day: days[get('weekday')],
-      minutes: Number(get('hour')) * 60 + Number(get('minute')),
-    };
-  }
-
-  const pad = (n) => String(n).padStart(2, '0');
-  const formatTime = (hour, minute) => `${pad(hour)}:${pad(minute)}`;
-
-  function initOpeningStatus() {
-    const badges = $$('[data-open-status]');
-    const rows = $$('.hours tr[data-day]');
-    if (!badges.length) return;
-
-    const update = () => {
-      const { day, minutes } = getClubTime();
-      const [openH, openM, closeH, closeM] = SCHEDULE[day];
-      const openAt = openH * 60 + openM;
-      const closeAt = closeH * 60 + closeM;
-
-      let state;
-      let text;
-      if (minutes >= openAt && minutes < closeAt) {
-        state = 'open';
-        text = `Сейчас открыто, до ${formatTime(closeH, closeM)}`;
-      } else if (minutes < openAt) {
-        state = 'closed';
-        text = `Сейчас закрыто, откроемся в ${formatTime(openH, openM)}`;
+      var text = 'Здравствуйте! Хочу записаться на пробное занятие.\nИмя: ' + name + '\nТелефон: ' + phone.value +
+        '\nНаправление: ' + form.elements.dir.value + '\nУдобное время: ' + form.elements.time.value;
+      var done = function (copied) {
+        $('#doneText').textContent = copied
+          ? 'Текст заявки скопирован. Вставьте его в сообщения клуба во ВКонтакте или Telegram, и администратор ответит в рабочее время. Или просто позвоните.'
+          : 'Отправьте администратору сообщение с вашим именем и телефоном во ВКонтакте или Telegram, или просто позвоните.';
+        modal.hidden = false;
+        $('.modal__actions a', modal).focus();
+      };
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); });
       } else {
-        const [nextH, nextM] = SCHEDULE[(day + 1) % 7];
-        state = 'closed';
-        text = `Сейчас закрыто, откроемся завтра в ${formatTime(nextH, nextM)}`;
+        try {
+          var ta = document.createElement('textarea');
+          ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+          document.body.appendChild(ta); ta.select();
+          var c = document.execCommand('copy'); document.body.removeChild(ta); done(c);
+        } catch (err) { done(false); }
       }
-
-      badges.forEach((badge) => {
-        badge.dataset.state = state;
-        badge.textContent = text;
-      });
-      rows.forEach((row) => row.classList.toggle('is-today', Number(row.dataset.day) === day));
-    };
-
-    update();
-    setInterval(update, 60 * 1000);
+    });
+    function closeModal() { modal.hidden = true; }
+    $('.modal__close', modal).addEventListener('click', closeModal);
+    modal.addEventListener('click', function (e) { if (e.target === modal) closeModal(); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !modal.hidden) closeModal(); });
   }
 
-
-  /* ---------------------------------------------------------------------
-   * Запуск
-   * ------------------------------------------------------------------- */
-
-  initReveal();
-  initCounters();
-  initBars();
-  initTariffFilter();
-  initPlanPicker();
-  initFaq();
-  initLightbox();
-  initReviewMarquee();
-  initOpeningStatus();
+  var y = $('#year');
+  if (y) y.textContent = moscowNow().getFullYear();
 })();

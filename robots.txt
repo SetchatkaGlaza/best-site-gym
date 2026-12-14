@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://your-domain.ru/sitemap.xml
+Sitemap: https://setchatkaglaza.github.io/best-site-gym/sitemap.xml

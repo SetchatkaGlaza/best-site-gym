@@ -2,10 +2,10 @@
   "name": "BEST, фитнес-клуб",
   "short_name": "BEST",
   "lang": "ru",
-  "start_url": "/",
+  "start_url": "./",
   "display": "standalone",
-  "background_color": "#0b0c0e",
-  "theme_color": "#0b0c0e",
+  "background_color": "#0a0b0d",
+  "theme_color": "#0a0b0d",
   "icons": [
     {
       "src": "images/icon-192.png",
@@ -17,5 +17,7 @@
       "sizes": "512x512",
       "type": "image/png"
     }
-  ]
+  ],
+  "scope": "./",
+  "description": "Фитнес-клуб BEST в Вологде, ул. Гагарина, 83"
 }

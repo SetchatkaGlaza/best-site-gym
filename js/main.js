@@ -51,6 +51,44 @@
   updateStatus();
   setInterval(updateStatus, 60000);
 
+  /* ===================== Объявление в верхней полосе ===================== */
+  var ann = $('.announce');
+  if (ann) {
+    var annClose = $('.announce__close', ann);
+    if (annClose) annClose.addEventListener('click', function () {
+      ann.style.transition = 'opacity .25s';
+      ann.style.opacity = '0';
+      setTimeout(function () { document.documentElement.classList.add('announce-off'); }, 250);
+      try { localStorage.setItem('best-announce', ann.getAttribute('data-announce')); } catch (e) {}
+    });
+  }
+
+  /* ===================== Пауза анимаций вне экрана (плавность) ===================== */
+  if ('IntersectionObserver' in window) {
+    var pauseObs = new IntersectionObserver(function (entries) {
+      entries.forEach(function (en) { en.target.classList.toggle('is-paused', !en.isIntersecting); });
+    }, { rootMargin: '100px 0px' });
+    $$('.marquee-wrap, .rv-rows, .hero__bg, .status').forEach(function (el) { pauseObs.observe(el); });
+  }
+
+  /* ===================== Прогресс прокрутки тарифов на телефоне ===================== */
+  var cardsBox = $('#tariffs'), swipe = $('.swipe'), fill = $('#swipeFill');
+  if (cardsBox && swipe && fill) {
+    var updSwipe = function () {
+      var max = cardsBox.scrollWidth - cardsBox.clientWidth;
+      var vis = cardsBox.scrollWidth ? cardsBox.clientWidth / cardsBox.scrollWidth : 1;
+      swipe.style.visibility = max > 4 ? '' : 'hidden';
+      var w = Math.max(vis * 100, 12), x = max > 0 ? (cardsBox.scrollLeft / max) * (100 - w) : 0;
+      fill.style.setProperty('--w', w + '%');
+      fill.style.setProperty('--x', x + '%');
+      swipe.classList.toggle('is-end', max > 0 && cardsBox.scrollLeft >= max - 4);
+    };
+    cardsBox.addEventListener('scroll', updSwipe, { passive: true });
+    window.addEventListener('resize', updSwipe);
+    $$('[data-filter]').forEach(function (b) { b.addEventListener('click', function () { cardsBox.scrollLeft = 0; setTimeout(updSwipe, 60); }); });
+    updSwipe();
+  }
+
   /* ===================== Шапка, меню, нижняя панель ===================== */
   var header = $('#header'), dock = $('.dock');
   function onScroll() {
@@ -157,10 +195,10 @@
 
   /* ===================== Цитаты на главном экране ===================== */
   var quotes = [
-    ['«Это место спорта, а не СПА. Всё чисто, оборудование в рабочем состоянии»', 'Наталья Г.'],
-    ['«Больше 4-х лет я с вами, люблю всем сердцем это место»', 'Лидия Ж.'],
     ['«Супер персонал и тренеры, нет очередей на тренажёры»', 'Константин Папылев'],
-    ['«Душевный зал! Где искренне заботятся, а не делают вид!»', 'Полина Арефьева'],
+    ['«Больше 4-х лет я с вами, люблю всем сердцем это место»', 'Лидия Ж.'],
+    ['«Самый прекрасный зал! Персонал профессиональный и душевный»', 'Наталья Г.'],
+    ['«Тренажёры все в хорошем состоянии, инструктора грамотные, всегда готовы помочь»', 'Сергей К.'],
     ['«Брал персональные тренировки, нагрузку подбирают грамотно»', 'Сергей Колпаков']
   ];
   var rot = $('[data-rotator]');
